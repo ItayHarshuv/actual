@@ -564,6 +564,7 @@ type TransactionEditInnerProps = {
   payees: PayeeEntity[];
   dateFormat: string;
   transactions: TransactionEntity[];
+  getLatestTransactions: () => Promise<TransactionEntity[]>;
   onSave: (transactions: TransactionEntity[]) => void;
   onUpdate: <Field extends keyof TransactionEntity>(
     transaction: TransactionEntity,
@@ -587,6 +588,7 @@ const TransactionEditInner = memo<TransactionEditInnerProps>(
     payees,
     dateFormat,
     transactions: unserializedTransactions,
+    getLatestTransactions,
     onSave,
     onUpdate,
     onDelete,
@@ -650,6 +652,7 @@ const TransactionEditInner = memo<TransactionEditInnerProps>(
       Record<TransactionEntity['id'], HTMLDivElement | null>
     >({});
     const hasAccountChanged = useRef(false);
+    const isPreparingSave = useRef(false);
 
     const payeesById = useMemo(() => groupById(payees), [payees]);
     const accountsById = useMemo(() => groupById(accounts), [accounts]);
@@ -714,15 +717,19 @@ const TransactionEditInner = memo<TransactionEditInnerProps>(
       [categories, isBudgetTransfer, t],
     );
 
-    const onSaveInner = useCallback(() => {
-      const [unserializedTransaction] = unserializedTransactions;
+    const onSaveInner = useCallback(async () => {
+      if (isPreparingSave.current) {
+        return;
+      }
+      isPreparingSave.current = true;
+      const latestTransactions = await getLatestTransactions();
+      isPreparingSave.current = false;
+      const [unserializedTransaction] = latestTransactions;
 
       const onConfirmSave = () => {
-        let transactionsToSave = unserializedTransactions;
+        let transactionsToSave = latestTransactions;
         if (isAdding) {
-          transactionsToSave = realizeTempTransactions(
-            unserializedTransactions,
-          );
+          transactionsToSave = realizeTempTransactions(latestTransactions);
         }
 
         onSave(transactionsToSave);
@@ -764,7 +771,7 @@ const TransactionEditInner = memo<TransactionEditInnerProps>(
                     unserializedTransaction.is_parent
                       ? {
                           ...unserializedTransaction,
-                          subtransactions: unserializedTransactions.filter(
+                          subtransactions: latestTransactions.filter(
                             t =>
                               t.is_child &&
                               t.parent_id === unserializedTransaction.id,
@@ -818,7 +825,7 @@ const TransactionEditInner = memo<TransactionEditInnerProps>(
       dispatch,
       navigate,
       onSave,
-      unserializedTransactions,
+      getLatestTransactions,
       upcomingLength,
       t,
     ]);
@@ -1605,6 +1612,11 @@ function TransactionEditUnconnected({
           currentTransaction ?? null,
           dateFormat,
         );
+        // The mobile amount input displays the foreign amount when present.
+        // Edits to other fields must preserve the stored budget amount.
+        if (updatedField !== 'amount' && currentTransaction) {
+          transaction.amount = currentTransaction.amount;
+        }
         const transactionAccount = accounts.find(
           account => account.id === transaction.account,
         );
@@ -1654,20 +1666,14 @@ function TransactionEditUnconnected({
               if (transaction.original_currency) {
                 transaction = await setTransactionCurrencyAmount(
                   transaction,
-                  transaction.amount,
+                  amountToInteger(serializedTransaction.amount),
                   transaction.original_currency,
                   defaultCurrencyCode,
                   conversionFeePercent,
                   exchangeRateProvider,
                 );
               } else {
-                const existingTransaction = transactionsRef.current.find(
-                  item => item.id === transaction.id,
-                );
-                transaction = clearTransactionCurrency({
-                  ...transaction,
-                  amount: existingTransaction?.amount ?? transaction.amount,
-                });
+                transaction = clearTransactionCurrency(transaction);
               }
             }
           } catch {
@@ -1770,6 +1776,11 @@ function TransactionEditUnconnected({
     },
     [dateFormat, defaultCurrencyCode, accounts, dispatch, locationAccess, t],
   );
+
+  const getLatestTransactions = useCallback(async () => {
+    await updateQueueRef.current;
+    return transactionsRef.current;
+  }, []);
 
   const onSave = useCallback(
     async (newTransactions: TransactionEntity[]) => {
@@ -2001,6 +2012,7 @@ function TransactionEditUnconnected({
         accounts={accounts}
         payees={payees}
         dateFormat={dateFormat}
+        getLatestTransactions={getLatestTransactions}
         onUpdate={onUpdate}
         onSave={onSave}
         onDelete={onDelete}
