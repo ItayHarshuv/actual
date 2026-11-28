@@ -518,6 +518,7 @@ export async function reconcileTransactions(
   defaultCleared = true,
   updateDates = false,
   reimportDeleted?: boolean,
+  matchByImportedIdOnly = false,
 ): Promise<ReconcileTransactionsResult> {
   logger.log('Performing transaction reconciliation');
 
@@ -537,6 +538,7 @@ export async function reconcileTransactions(
     isBankSyncAccount,
     strictIdChecking,
     reimportDeleted,
+    matchByImportedIdOnly,
   );
 
   // Finally, generate & commit the changes
@@ -736,6 +738,7 @@ export async function matchTransactions(
   isBankSyncAccount = false,
   strictIdChecking = true,
   reimportDeletedOverride?: boolean,
+  matchByImportedIdOnly = false,
 ) {
   logger.log('Performing transaction reconciliation matching');
 
@@ -793,7 +796,7 @@ export async function matchTransactions(
     }
 
     // If it didn't match, query data needed for fuzzy matching
-    if (!match) {
+    if (!match && !matchByImportedIdOnly) {
       // Fuzzy matching looks 7 days ahead and 7 days back. This
       // needs to select all fields that need to be read from the
       // matched transaction. See the final pass below for the needed

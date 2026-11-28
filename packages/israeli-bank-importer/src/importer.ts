@@ -14,6 +14,7 @@ import {
   toScrapeStartDate,
   transactionsOnOrAfter,
 } from './import-from-date.js';
+import { importN26 } from './n26-import.js';
 import {
   completedImportedId,
   findPendingMatch,
@@ -425,6 +426,17 @@ export async function runImport(
       password: config.actual.budgetPassword,
     });
     const failures: Error[] = [];
+    if (config.n26) {
+      try {
+        const result = await importN26(config.n26, config.dryRun);
+        log('n26_import_result', result);
+      } catch (error) {
+        const failure =
+          error instanceof Error ? error : new Error(String(error));
+        failures.push(failure);
+        log('bank_import_failed', { companyId: 'n26', error: failure.message });
+      }
+    }
     for (const bank of config.banks) {
       try {
         await scrapeBank(
