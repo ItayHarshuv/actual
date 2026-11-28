@@ -21,6 +21,23 @@ The worker runs once at startup. If `SCHEDULE` is configured, it remains active
 and runs on that cron schedule. A reasonable starting value is `0 */6 * * *`.
 The default timezone is `Asia/Jerusalem`.
 
+## Sync banks on demand
+
+To show **Sync banks now** on Actual's **Bank Sync** page:
+
+1. Set the same `BANK_IMPORTER_SYNC_TOKEN` secret on the Actual server and the
+   importer worker. Generate it with `openssl rand -hex 32`.
+2. Set `BANK_IMPORTER_URL` on the Actual server to the worker's private address,
+   for example `http://bank-importer.railway.internal:3000`. Use the worker's
+   `PORT` or its default of `3000`. See
+   [Railway private networking](https://docs.railway.com/networking/private-networking).
+3. Deploy both services with these changes and open the budget configured in
+   the worker's `actual.syncId`.
+
+The button runs the configured imports immediately or shows the current run if
+one is already active. Scheduled imports continue on the configured schedule.
+If Hapoalim requests an SMS code, use the OTP submission steps below.
+
 ## Secret configuration
 
 The value of `ISRAELI_BANK_IMPORTER_CONFIG` is JSON:

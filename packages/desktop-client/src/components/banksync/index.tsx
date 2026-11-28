@@ -10,6 +10,7 @@ import type { AccountEntity, BankSyncProviders } from 'loot-core/types/models';
 
 import { AccountsHeader } from './AccountsHeader';
 import { AccountsList } from './AccountsList';
+import { BankImporterSyncButton } from './BankImporterSyncButton';
 
 import { MOBILE_NAV_HEIGHT } from '@desktop-client/components/mobile/MobileNavTabs';
 import { Page } from '@desktop-client/components/Page';
@@ -117,6 +118,7 @@ export function BankSync() {
         paddingBottom: MOBILE_NAV_HEIGHT,
       }}
     >
+      <BankImporterSyncButton />
       <View style={{ marginTop: '1em' }}>
         {accounts.length === 0 && (
           <Text style={{ fontSize: '1.1rem' }}>

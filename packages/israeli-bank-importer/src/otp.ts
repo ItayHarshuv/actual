@@ -11,6 +11,15 @@ type PendingOtp = {
   timeout: NodeJS.Timeout;
 };
 
+type ImportStatus = 'idle' | 'running' | 'succeeded' | 'failed';
+
+type ImportTrigger = {
+  token: string;
+  syncId: string;
+  getStatus: () => ImportStatus;
+  start: () => void;
+};
+
 export class OtpCoordinator {
   private pending: PendingOtp | undefined;
 
@@ -119,7 +128,8 @@ async function handleRequest(
   request: IncomingMessage,
   response: ServerResponse,
   coordinator: OtpCoordinator,
-  token: string,
+  otpToken: string | undefined,
+  importTrigger: ImportTrigger | undefined,
 ): Promise<void> {
   if (request.method === 'GET' && request.url === '/health') {
     sendJson(response, 200, {
@@ -129,12 +139,34 @@ async function handleRequest(
     return;
   }
 
-  if (request.method !== 'POST' || request.url !== '/otp') {
+  if (
+    importTrigger &&
+    request.url === '/sync' &&
+    (request.method === 'GET' || request.method === 'POST')
+  ) {
+    if (!isAuthorized(request, importTrigger.token)) {
+      sendJson(response, 401, { error: 'Unauthorized' });
+      return;
+    }
+
+    if (request.headers['x-actual-group-id'] !== importTrigger.syncId) {
+      sendJson(response, 404, { error: 'Not found' });
+      return;
+    }
+
+    if (request.method === 'POST' && importTrigger.getStatus() !== 'running') {
+      importTrigger.start();
+    }
+    sendJson(response, 200, { state: importTrigger.getStatus() });
+    return;
+  }
+
+  if (!otpToken || request.method !== 'POST' || request.url !== '/otp') {
     sendJson(response, 404, { error: 'Not found' });
     return;
   }
 
-  if (!isAuthorized(request, token)) {
+  if (!isAuthorized(request, otpToken)) {
     sendJson(response, 401, { error: 'Unauthorized' });
     return;
   }
@@ -157,22 +189,28 @@ async function handleRequest(
   }
 }
 
-export async function startOtpServer(
+export async function startImporterServer(
   coordinator: OtpCoordinator,
-  token: string,
+  otpToken: string | undefined,
   port: number,
+  importTrigger?: ImportTrigger,
 ): Promise<Server> {
-  if (token.length < 32) {
+  if (otpToken && otpToken.length < 32) {
     throw new Error('OTP_SUBMISSION_TOKEN must contain at least 32 characters');
+  }
+  if (importTrigger && importTrigger.token.length < 32) {
+    throw new Error(
+      'BANK_IMPORTER_SYNC_TOKEN must contain at least 32 characters',
+    );
   }
 
   const server = createServer((request, response) => {
-    void handleRequest(request, response, coordinator, token);
+    void handleRequest(request, response, coordinator, otpToken, importTrigger);
   });
 
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
-    server.listen(port, '0.0.0.0', () => {
+    server.listen(port, '::', () => {
       server.off('error', reject);
       resolve();
     });
@@ -181,14 +219,14 @@ export async function startOtpServer(
   console.log(
     JSON.stringify({
       timestamp: new Date().toISOString(),
-      event: 'otp_server_started',
+      event: otpToken ? 'otp_server_started' : 'importer_server_started',
       port,
     }),
   );
   return server;
 }
 
-export async function stopOtpServer(
+export async function stopImporterServer(
   server: Server,
   coordinator: OtpCoordinator,
 ): Promise<void> {

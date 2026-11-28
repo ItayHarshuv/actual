@@ -85,6 +85,80 @@ function requireFileAccess(file: File, userId: string) {
   return 'file-access-not-allowed';
 }
 
+app.post('/bank-importer', async (req, res): Promise<void> => {
+  const importerUrl = process.env.BANK_IMPORTER_URL;
+  const token = process.env.BANK_IMPORTER_SYNC_TOKEN;
+  if (!importerUrl || !token) {
+    res.send({ status: 'ok', data: null });
+    return;
+  }
+
+  const { fileId, action } = req.body ?? {};
+  if (
+    typeof fileId !== 'string' ||
+    !isValidFileId(fileId) ||
+    (action !== 'status' && action !== 'start')
+  ) {
+    res.status(400).send({ status: 'error', reason: 'invalid-request' });
+    return;
+  }
+
+  const file = verifyFileExists(
+    fileId,
+    new FilesService(getAccountDb()),
+    res,
+    'file-not-found',
+  );
+  if (!file) {
+    return;
+  }
+  const accessError = requireFileAccess(file, res.locals.user_id);
+  if (accessError) {
+    res.status(403).send({ status: 'error', reason: accessError });
+    return;
+  }
+  if (!file.groupId) {
+    res.send({ status: 'ok', data: null });
+    return;
+  }
+
+  try {
+    const result = await fetch(new URL('/sync', importerUrl), {
+      method: action === 'start' ? 'POST' : 'GET',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'X-Actual-Group-Id': file.groupId,
+      },
+      redirect: 'error',
+      signal: AbortSignal.timeout(5_000),
+    });
+    if (result.status === 404) {
+      res.send({ status: 'ok', data: null });
+      return;
+    }
+    if (result.ok) {
+      const body = await result.json();
+      if (body && typeof body === 'object' && 'state' in body) {
+        const { state } = body;
+        if (
+          state === 'idle' ||
+          state === 'running' ||
+          state === 'succeeded' ||
+          state === 'failed'
+        ) {
+          res.send({ status: 'ok', data: state });
+          return;
+        }
+      }
+    }
+  } catch {
+    // The worker may be restarting or unreachable.
+  }
+  res
+    .status(502)
+    .send({ status: 'error', reason: 'bank-importer-unavailable' });
+});
+
 app.post('/sync', async (req, res): Promise<void> => {
   let requestPb;
   try {

@@ -31,6 +31,58 @@ function generateFileId() {
   return id;
 }
 
+describe('/bank-importer', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+
+  it('authorizes the budget before forwarding a manual sync to the worker', async () => {
+    const importerUrl = 'http://importer.internal:3000';
+    const token = 'a'.repeat(32);
+    vi.stubEnv('BANK_IMPORTER_URL', importerUrl);
+    vi.stubEnv('BANK_IMPORTER_SYNC_TOKEN', token);
+    const fileId = generateFileId();
+    const groupId = generateFileId();
+    getAccountDb().mutate(
+      'INSERT INTO files (id, group_id, deleted, owner) VALUES (?, ?, FALSE, ?)',
+      [fileId, groupId, OTHER_USER_ID],
+    );
+    const fetchWorker = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(Response.json({ state: 'running' }));
+
+    const anonymous = await request(app)
+      .post('/bank-importer')
+      .send({ fileId, action: 'start' });
+    expect(anonymous.statusCode).toBe(401);
+
+    const forbidden = await request(app)
+      .post('/bank-importer')
+      .set('x-actual-token', 'valid-token-user')
+      .send({ fileId, action: 'start' });
+    expect(forbidden.statusCode).toBe(403);
+    expect(fetchWorker).not.toHaveBeenCalled();
+
+    const response = await request(app)
+      .post('/bank-importer')
+      .set('x-actual-token', 'valid-token-admin')
+      .send({ fileId, action: 'start' });
+    expect(response.statusCode).toBe(200);
+    expect(response.body).toEqual({ status: 'ok', data: 'running' });
+    expect(fetchWorker).toHaveBeenCalledWith(
+      new URL('/sync', importerUrl),
+      expect.objectContaining({
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'X-Actual-Group-Id': groupId,
+        },
+      }),
+    );
+  });
+});
+
 describe('/user-get-key', () => {
   it('returns 401 if the user is not authenticated', async () => {
     const res = await request(app).post('/user-get-key');

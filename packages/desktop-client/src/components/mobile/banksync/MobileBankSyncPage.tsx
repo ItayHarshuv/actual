@@ -10,6 +10,7 @@ import type { AccountEntity, BankSyncProviders } from 'loot-core/types/models';
 
 import { BankSyncAccountsList } from './BankSyncAccountsList';
 
+import { BankImporterSyncButton } from '@desktop-client/components/banksync/BankImporterSyncButton';
 import { Search } from '@desktop-client/components/common/Search';
 import { MobilePageHeader, Page } from '@desktop-client/components/Page';
 import { useAccounts } from '@desktop-client/hooks/useAccounts';
@@ -123,6 +124,7 @@ export function MobileBankSyncPage() {
 
   return (
     <Page header={<MobilePageHeader title={t('Bank Sync')} />} padding={0}>
+      <BankImporterSyncButton />
       <View
         style={{
           flexDirection: 'row',

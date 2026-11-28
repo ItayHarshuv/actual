@@ -33,6 +33,7 @@ import { app as mainApp, send as sendMain } from '../main-app';
 import { mutator } from '../mutators';
 import { get, post } from '../post';
 import { getExchangeRate } from '../preferences/app';
+import { getPrefs } from '../prefs';
 import { getServer } from '../server-config';
 import { batchMessages } from '../sync';
 import { undoable, withUndo } from '../undo';
@@ -75,6 +76,7 @@ export type AccountHandlers = {
   'gocardless-get-banks': typeof getGoCardlessBanks;
   'gocardless-create-web-token': typeof createGoCardlessWebToken;
   'accounts-bank-sync': typeof accountsBankSync;
+  'bank-importer': typeof bankImporter;
   'simplefin-batch-sync': typeof simpleFinBatchSync;
   'transactions-import': typeof importTransactions;
   'account-unlink': typeof unlinkAccount;
@@ -1234,6 +1236,26 @@ export type SyncResponseWithErrors = SyncResponse & {
   errors: SyncError[];
 };
 
+async function bankImporter({
+  action,
+}: {
+  action: 'status' | 'start';
+}): Promise<'idle' | 'running' | 'succeeded' | 'failed' | null> {
+  const server = getServer();
+  const fileId = getPrefs()?.cloudFileId;
+  const userToken = await asyncStorage.getItem('user-token');
+  if (!server || !fileId || !userToken) {
+    return null;
+  }
+
+  return post(
+    server.SYNC_SERVER + '/bank-importer',
+    { fileId, action },
+    { 'X-ACTUAL-TOKEN': userToken },
+    7_000,
+  );
+}
+
 async function accountsBankSync({
   ids = [],
 }: {
@@ -1593,6 +1615,7 @@ app.method('pluggyai-accounts', pluggyAiAccounts);
 app.method('gocardless-get-banks', getGoCardlessBanks);
 app.method('gocardless-create-web-token', createGoCardlessWebToken);
 app.method('accounts-bank-sync', accountsBankSync);
+app.method('bank-importer', bankImporter);
 app.method('simplefin-batch-sync', simpleFinBatchSync);
 app.method('transactions-import', mutator(undoable(importTransactions)));
 app.method('account-unlink', mutator(unlinkAccount));
