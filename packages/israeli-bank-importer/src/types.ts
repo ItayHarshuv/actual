@@ -25,6 +25,24 @@ export type VisaCalConfig = BankConfig & {
   };
 };
 
+export type EnableBankingCredentials = {
+  appId: string;
+  privateKey: string;
+};
+
+export type N26Config = {
+  actualAccountId: string;
+  importFromDate: string;
+  dryRun: boolean;
+  source:
+    | { kind: 'csv'; file: string }
+    | {
+        kind: 'enable-banking';
+        accountUid: string;
+        credentials: EnableBankingCredentials;
+      };
+};
+
 export type ImporterConfig = {
   actual: {
     serverURL: string;
@@ -34,6 +52,7 @@ export type ImporterConfig = {
     budgetPassword?: string;
   };
   banks: Array<HapoalimConfig | VisaCalConfig>;
+  n26?: N26Config;
   schedule?: string;
   timezone: string;
   storageDir: string;

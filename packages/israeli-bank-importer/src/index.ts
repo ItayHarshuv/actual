@@ -4,6 +4,7 @@ import cron from 'node-cron';
 
 import { loadConfig } from './config.js';
 import { runImport } from './importer.js';
+import { authorizeN26, probeN26 } from './n26-setup.js';
 import {
   OtpCoordinator,
   startImporterServer,
@@ -42,6 +43,21 @@ async function safeRun(config: ReturnType<typeof loadConfig>): Promise<void> {
 }
 
 async function main(): Promise<void> {
+  const [command, country, redirectUrl] = process.argv.slice(2);
+  if (command === '--probe-n26') {
+    await probeN26();
+    return;
+  }
+  if (command === '--authorize-n26') {
+    if (!country || !redirectUrl) {
+      throw new Error(
+        'Usage: --authorize-n26 COUNTRY REGISTERED_HTTPS_REDIRECT_URL',
+      );
+    }
+    await authorizeN26(country, redirectUrl);
+    return;
+  }
+
   const config = loadConfig();
   if (config.schedule && !cron.validate(config.schedule)) {
     throw new Error(`Invalid SCHEDULE: ${config.schedule}`);
@@ -87,4 +103,9 @@ async function main(): Promise<void> {
   }
 }
 
-void main();
+void main().catch(error => {
+  console.error(
+    error instanceof Error ? error.message : 'Importer startup failed',
+  );
+  process.exitCode = 1;
+});

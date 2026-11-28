@@ -191,6 +191,7 @@ __metadata:
     "@tomerh2001/israeli-bank-scrapers": "patch:@tomerh2001/israeli-bank-scrapers@npm%3A6.4.0#~/.yarn/patches/@tomerh2001-israeli-bank-scrapers-npm-6.4.0-39fcdda198.patch"
     "@types/node": "npm:^22.19.15"
     "@typescript/native-preview": "npm:^7.0.0-dev.20260309.1"
+    csv-parse: "npm:^6.1.0"
     node-cron: "npm:^4.2.1"
     typescript-strict-plugin: "npm:^2.4.4"
     vite: "npm:^8.0.0"

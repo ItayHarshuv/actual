@@ -1478,6 +1478,7 @@ async function importTransactions({
       opts?.defaultCleared,
       false,
       opts?.reimportDeleted,
+      opts?.matchByImportedIdOnly,
     );
     const statementReconciliation =
       !isPreview && opts?.statementTargetBalance !== undefined

@@ -151,3 +151,90 @@ kept on the Railway volume, so Hapoalim may skip SMS approval on later runs.
 `GET /health` reports whether the importer is currently waiting for a code.
 Keep the public domain and submission token private. Password changes require
 updating the Railway secret and redeploying.
+
+## N26 with an ILS budget
+
+N26 is an optional source in this worker. Use a dedicated Actual account with
+EUR as its account currency and ILS as the budget currency. If backfilling an
+existing N26 account, seed Actual with the EUR statement balance immediately
+before the first import date. Check that the opening entry has its original EUR
+amount and the ILS value for that date.
+
+### Authorize and probe
+
+1. Create a [restricted Enable Banking production application](https://enablebanking.com/docs/api/control-panel/)
+   and link your own N26 account. Register an HTTPS redirect URL you control.
+   The setup command reads the callback URL from your local terminal.
+2. Build the API and importer from the repository root.
+
+   ```sh
+   yarn workspace @actual-app/api build
+   yarn workspace @actual-app/israeli-bank-importer build
+   ```
+
+3. In a private terminal session, set `N26_ENABLE_BANKING_APP_ID` and
+   `N26_ENABLE_BANKING_PRIVATE_KEY`. The latter is the full PEM key, including
+   its line breaks. Run the setup command with your N26 country code and the
+   exact registered HTTPS redirect URL.
+
+   ```sh
+   node packages/israeli-bank-importer/dist/index.cjs --authorize-n26 COUNTRY REGISTERED_HTTPS_REDIRECT_URL
+   ```
+
+   Open the authorization link, approve access in N26, and paste the final
+   redirect URL into the terminal prompt. Use the account UID printed beside
+   the matching account. Keep the key and callback URL private.
+
+4. Set `N26_IMPORTER_CONFIG` in the same terminal.
+
+   ```json
+   {
+     "accountUid": "enable-banking-account-uid",
+     "actualAccountId": "actual-n26-account-id",
+     "importFromDate": "2026-11-01",
+     "dryRun": true
+   }
+   ```
+
+   Run the probe. It checks that the linked account exposes an EUR balance
+   and that booked transactions have stable IDs. It uses the same background
+   requests as the scheduled worker and does not open the Actual budget.
+
+   ```sh
+   node packages/israeli-bank-importer/dist/index.cjs --probe-n26
+   ```
+
+### Run and reconcile
+
+Set the three N26 variables on the importer service after the probe succeeds.
+The existing Actual and Israeli bank settings still supply the budget and
+Hapoalim/CAL connections. N26 defaults to dry run. For a local N26-only run,
+supply the existing `actual` settings in `ISRAELI_BANK_IMPORTER_CONFIG` with
+`"banks": []`, use a private local `IMPORTER_STORAGE_DIR`, and omit the schedule.
+
+In `n26_import_result`, check the fetched, eligible, and deferred counts.
+When ready for the first live import, set `dryRun` to `false` in the N26
+configuration and run once. Match Actual's EUR balance to the N26 statement,
+check the converted ILS amounts, and rerun the same import to verify zero
+additions. Then use the existing cron schedule. If N26 consent expires, repeat
+authorization and update the account UID while keeping the same Actual account
+and import start date.
+
+Booked debits, credits, and refunds preserve their signed EUR cents. The ILS
+amount uses the Bank of Israel representative rate on the booking date or the
+most recent published date before it. Missing rates defer the affected rows for
+retry. Actual's foreign-account revaluation handles subsequent rate changes.
+
+For confirmed Hapoalim–N26 transfers, review both imported entries. Use the
+actual ILS principal for both sides, keeping the N26 entry's original EUR
+amount. Record separately charged fees separately. In All Accounts, select the
+two opposite ILS entries and choose **Make transfer** to link the existing rows.
+
+### CSV fallback
+
+Export English account activity from [N26 on the web](https://support.n26.com/en-eu/account-and-personal-details/bank-statements-and-confirmations/how-to-get-bank-statement-n26).
+Use `"csvFile": "/absolute/path/to/n26.csv"` in place of `accountUid`. The path
+must be readable by the worker. Use a one-shot local run, export whole days,
+and keep the CSV private. The importer uses the EUR amount column and the same
+conversion and dry-run settings. When switching between CSV and Enable Banking,
+choose a cutover date after the last imported day from the other source.

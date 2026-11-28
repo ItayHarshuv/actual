@@ -7,6 +7,7 @@ import type {
   HapoalimConfig,
   ImporterConfig,
   ImportTarget,
+  N26Config,
   VisaCalConfig,
 } from './types.js';
 
@@ -55,6 +56,69 @@ function parseTargets(value: unknown, field: string): ImportTarget[] {
   });
 }
 
+export function loadEnableBankingCredentials(env = process.env) {
+  return {
+    appId: requireString(
+      env.N26_ENABLE_BANKING_APP_ID,
+      'N26_ENABLE_BANKING_APP_ID',
+    ),
+    privateKey: requireString(
+      env.N26_ENABLE_BANKING_PRIVATE_KEY,
+      'N26_ENABLE_BANKING_PRIVATE_KEY',
+    ),
+  };
+}
+
+export function loadN26Config(env = process.env): N26Config | undefined {
+  if (!env.N26_IMPORTER_CONFIG) {
+    return undefined;
+  }
+
+  let config: unknown;
+  try {
+    config = JSON.parse(env.N26_IMPORTER_CONFIG);
+  } catch {
+    throw new Error('N26_IMPORTER_CONFIG must contain valid JSON');
+  }
+  if (
+    !config ||
+    typeof config !== 'object' ||
+    !('actualAccountId' in config) ||
+    !('importFromDate' in config)
+  ) {
+    throw new Error(
+      'N26_IMPORTER_CONFIG requires actualAccountId and importFromDate',
+    );
+  }
+
+  const importFromDate = parseImportFromDate(config.importFromDate);
+  if (!importFromDate) {
+    throw new Error('N26 importFromDate is required');
+  }
+  if ('csvFile' in config === 'accountUid' in config) {
+    throw new Error('N26 requires exactly one of csvFile or accountUid');
+  }
+  return {
+    actualAccountId: requireString(
+      config.actualAccountId,
+      'N26 actualAccountId',
+    ),
+    importFromDate,
+    dryRun: !('dryRun' in config) || config.dryRun !== false,
+    source:
+      'csvFile' in config
+        ? { kind: 'csv', file: requireString(config.csvFile, 'N26 csvFile') }
+        : {
+            kind: 'enable-banking',
+            accountUid: requireString(
+              'accountUid' in config ? config.accountUid : undefined,
+              'N26 accountUid',
+            ),
+            credentials: loadEnableBankingCredentials(env),
+          },
+  };
+}
+
 export function loadConfig(
   env: NodeJS.ProcessEnv = process.env,
 ): ImporterConfig {
@@ -65,8 +129,9 @@ export function loadConfig(
   const parsed = JSON.parse(configText) as Record<string, unknown>;
   const actual = parsed.actual as Record<string, unknown> | undefined;
   const banks = parsed.banks;
+  const n26 = loadN26Config(env);
 
-  if (!actual || !Array.isArray(banks) || banks.length === 0) {
+  if (!actual || !Array.isArray(banks) || (banks.length === 0 && !n26)) {
     throw new Error('Config must include actual and at least one bank');
   }
 
@@ -137,6 +202,17 @@ export function loadConfig(
   const pendingGraceDays =
     typeof parsed.pendingGraceDays === 'number' ? parsed.pendingGraceDays : 7;
 
+  if (
+    n26 &&
+    parsedBanks.some(bank =>
+      bank.targets.some(
+        target => target.actualAccountId === n26.actualAccountId,
+      ),
+    )
+  ) {
+    throw new Error('N26 requires its own Actual account');
+  }
+
   if (!Number.isInteger(pendingGraceDays) || pendingGraceDays < 1) {
     throw new Error('pendingGraceDays must be a positive integer');
   }
@@ -153,6 +229,7 @@ export function loadConfig(
           : undefined,
     },
     banks: parsedBanks,
+    ...(n26 && { n26 }),
     schedule:
       typeof parsed.schedule === 'string' ? parsed.schedule : env.SCHEDULE,
     timezone:
