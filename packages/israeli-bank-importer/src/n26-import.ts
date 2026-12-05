@@ -2,8 +2,12 @@ import { createHash } from 'node:crypto';
 
 import * as actual from '@actual-app/api';
 
-import type { ImportTransactionEntity } from '@actual-app/core/types/models';
+import type {
+  ImportTransactionEntity,
+  TransactionEntity,
+} from '@actual-app/core/types/models';
 
+import { matchByBankAmount } from './amount-match.js';
 import { parseImportFromDate } from './import-from-date.js';
 import { readN26Transactions } from './n26-source.js';
 import type { N26Config } from './types.js';
@@ -45,24 +49,20 @@ export async function importN26(config: N26Config, globalDryRun: boolean) {
     (latest, row) => (row.date > latest ? row.date : latest),
     config.importFromDate,
   );
-  const { data: importedIds } = await actual.aqlQuery(
-    actual
-      .q('transactions')
-      .filter({
-        account: config.actualAccountId,
-        $and: [
-          { date: { $gte: config.importFromDate } },
-          { date: { $lte: latestDate } },
-        ],
-      })
-      .select(['imported_id']),
-  );
+  const existing: TransactionEntity[] =
+    transactions.length > 0
+      ? await actual.getTransactions(config.actualAccountId, '', '')
+      : [];
   const knownIds = new Set<string>();
-  for (const { imported_id: id } of importedIds) {
+  for (const { imported_id: id, date } of existing) {
     if (typeof id !== 'string') {
       continue;
     }
-    if (id.startsWith(alternatePrefix)) {
+    if (
+      id.startsWith(alternatePrefix) &&
+      date >= config.importFromDate &&
+      date <= latestDate
+    ) {
       throw new Error(
         'N26 CSV and Enable Banking imports overlap. Choose a cutover after the last import from the other source.',
       );
@@ -73,13 +73,37 @@ export async function importN26(config: N26Config, globalDryRun: boolean) {
   const dryRun = globalDryRun || config.dryRun;
   const rates = new Map<string, { date: string; rate: number } | undefined>();
   const rows: N26ImportRow[] = [];
+  const bankAmounts = transactions.map(transaction => ({
+    date: transaction.date,
+    amount: transaction.euroCents,
+    currency: 'EUR',
+  }));
+  const candidates = existing.filter(transaction => !transaction.imported_id);
   let deferred = 0;
-  for (const transaction of transactions) {
+  let updated = 0;
+  let requiresReview = 0;
+  const reviewTransactionIds = new Set<string>();
+  for (const [index, transaction] of transactions.entries()) {
     const id = createHash('sha256')
       .update(JSON.stringify([config.actualAccountId, transaction.id]))
       .digest('hex');
     const importedId = `${prefix}${id}`;
     if (knownIds.has(importedId)) {
+      continue;
+    }
+
+    const match = matchByBankAmount(
+      bankAmounts[index],
+      bankAmounts,
+      candidates,
+      3,
+      config.importFromDate,
+    );
+    if (match.kind === 'review') {
+      requiresReview++;
+      for (const candidate of match.candidates) {
+        reviewTransactionIds.add(candidate.id);
+      }
       continue;
     }
 
@@ -120,8 +144,7 @@ export async function importN26(config: N26Config, globalDryRun: boolean) {
       throw new Error('N26 conversion produced an out-of-range ILS amount');
     }
 
-    rows.push({
-      account: config.actualAccountId,
+    const fields = {
       date: transaction.date,
       imported_id: importedId,
       amount: ilsAgorot,
@@ -129,9 +152,24 @@ export async function importN26(config: N26Config, globalDryRun: boolean) {
       original_currency: 'EUR',
       exchange_rate: String(rate.rate),
       exchange_rate_date: rate.date,
+      cleared: true,
+    };
+    if (match.kind === 'match') {
+      if (!dryRun) {
+        await actual.updateTransaction(match.transaction.id, {
+          ...fields,
+          ...(transaction.payee ? { imported_payee: transaction.payee } : {}),
+        });
+      }
+      updated++;
+      continue;
+    }
+
+    rows.push({
+      ...fields,
+      account: config.actualAccountId,
       payee_name: transaction.payee,
       notes: transaction.notes,
-      cleared: true,
     });
   }
 
@@ -139,10 +177,12 @@ export async function importN26(config: N26Config, globalDryRun: boolean) {
     return {
       dryRun,
       fetched: transactions.length,
-      eligible: 0,
+      eligible: updated,
       added: 0,
-      updated: 0,
+      updated,
       deferred,
+      requiresReview,
+      reviewTransactionIds: [...reviewTransactionIds],
     };
   }
 
@@ -163,9 +203,11 @@ export async function importN26(config: N26Config, globalDryRun: boolean) {
   return {
     dryRun,
     fetched: transactions.length,
-    eligible: rows.length,
+    eligible: rows.length + updated,
     added: result.added.length,
-    updated: result.updated.length,
+    updated: result.updated.length + updated,
     deferred,
+    requiresReview,
+    reviewTransactionIds: [...reviewTransactionIds],
   };
 }

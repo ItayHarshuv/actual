@@ -1,7 +1,5 @@
 import { createHash } from 'node:crypto';
 
-import { CompanyTypes } from '@tomerh2001/israeli-bank-scrapers';
-
 import type { PendingRecord, SourceTransactionWithContext } from './types.js';
 
 function normalizeDescription(value: string): string {
@@ -10,31 +8,6 @@ function normalizeDescription(value: string): string {
     .toLocaleLowerCase('he-IL')
     .replace(/[^\p{L}\p{N}]+/gu, ' ')
     .trim();
-}
-
-function descriptionsMatch(left: string, right: string): boolean {
-  const normalizedLeft = normalizeDescription(left);
-  const normalizedRight = normalizeDescription(right);
-
-  if (normalizedLeft === normalizedRight) {
-    return true;
-  }
-
-  const [shorter, longer] =
-    normalizedLeft.length < normalizedRight.length
-      ? [normalizedLeft, normalizedRight]
-      : [normalizedRight, normalizedLeft];
-
-  return (
-    shorter.length > 0 &&
-    (longer.startsWith(`${shorter} `) || longer.endsWith(` ${shorter}`))
-  );
-}
-
-function dateDistanceInDays(left: string, right: string): number {
-  return Math.abs(
-    (new Date(left).getTime() - new Date(right).getTime()) / 86_400_000,
-  );
 }
 
 export function sourceIdentifier(
@@ -70,6 +43,7 @@ export function pendingFingerprint(
 
 export function completedImportedId(
   context: SourceTransactionWithContext,
+  occurrence = 0,
 ): string {
   const transaction = context.transaction;
   const identity =
@@ -79,61 +53,28 @@ export function completedImportedId(
       transaction.originalAmount,
       transaction.originalCurrency,
       normalizeDescription(transaction.description),
+      ...(occurrence > 0 ? [occurrence] : []),
     ].join(':');
   return `israeli-importer:${context.companyId}:${context.sourceAccountNumber}:${identity}`;
 }
 
 export function findPendingMatch(
-  completed: SourceTransactionWithContext,
+  context: SourceTransactionWithContext,
   records: PendingRecord[],
-  excludedFingerprints: Set<string> = new Set(),
 ): PendingRecord | undefined {
-  const identifier = sourceIdentifier(completed);
-  const eligible = records.filter(
-    record =>
-      !excludedFingerprints.has(record.fingerprint) &&
-      record.companyId === completed.companyId &&
-      record.sourceAccountNumber === completed.sourceAccountNumber &&
-      record.actualAccountId === completed.actualAccountId,
-  );
-
-  if (identifier) {
-    const direct = eligible.find(
-      record => record.sourceIdentifier === identifier,
-    );
-    if (direct) {
-      return direct;
-    }
+  const identifier = sourceIdentifier(context);
+  if (!identifier) {
+    return undefined;
   }
 
-  const transaction = completed.transaction;
-  const candidates = eligible
-    .filter(record => {
-      const sameCurrency =
-        record.originalCurrency === transaction.originalCurrency;
-      const sameAmount =
-        Math.abs(record.originalAmount - transaction.originalAmount) < 0.01;
-      const sameDescription = descriptionsMatch(
-        record.description,
-        transaction.description,
-      );
-      const allowedDateDistance =
-        completed.companyId === CompanyTypes.visaCal ? 7 : 3;
-      return (
-        sameCurrency &&
-        sameAmount &&
-        sameDescription &&
-        dateDistanceInDays(record.transactionDate, transaction.date) <=
-          allowedDateDistance
-      );
-    })
-    .sort(
-      (left, right) =>
-        dateDistanceInDays(left.transactionDate, transaction.date) -
-        dateDistanceInDays(right.transactionDate, transaction.date),
-    );
-
-  return candidates[0];
+  const matches = records.filter(
+    record =>
+      record.companyId === context.companyId &&
+      record.sourceAccountNumber === context.sourceAccountNumber &&
+      record.actualAccountId === context.actualAccountId &&
+      record.sourceIdentifier === identifier,
+  );
+  return matches.length === 1 ? matches[0] : undefined;
 }
 
 export function isPastGracePeriod(

@@ -65,6 +65,9 @@ describe('pending transaction identity', () => {
     expect(pendingFingerprint(source)).toBe(pendingFingerprint(source));
     expect(pendingFingerprint(source, 1)).not.toBe(pendingFingerprint(source));
     expect(completedImportedId(source)).toBe(completedImportedId(source));
+    expect(completedImportedId(source, 1)).not.toBe(
+      completedImportedId(source),
+    );
   });
 
   it('matches Hapoalim settlement by bank reference', () => {
@@ -86,71 +89,29 @@ describe('pending transaction identity', () => {
     );
   });
 
-  it('matches CAL settlement by card, merchant, date, amount, and currency', () => {
-    const pending = context();
-    const completed = context({
-      date: '2026-11-04T00:00:00.000Z',
-      status: 'completed',
-      identifier: 'cal-final-id',
-      description: '  COFFEE-shop ',
-    });
-
-    expect(findPendingMatch(completed, [record(pending)])?.fingerprint).toBe(
-      record(pending).fingerprint,
-    );
+  it('does not use a bank reference from another account', () => {
+    const pending = context({ identifier: 'reference' });
+    const completed = context({ identifier: 'reference', status: 'completed' });
+    expect(
+      findPendingMatch(completed, [
+        record(pending, {
+          sourceAccountNumber: 'different-account',
+        }),
+      ]),
+    ).toBeUndefined();
   });
 
-  it('matches a settlement when the bank removes payee details', () => {
-    const pending = context({
-      description: 'Cursor Usage Mid Oct +18314259504 Us',
-    });
-    const completed = context({
-      date: '2026-11-06T00:00:00.000Z',
-      status: 'completed',
-      description: 'Cursor Usage Mid Oct',
-    });
-
-    expect(findPendingMatch(completed, [record(pending)])?.fingerprint).toBe(
-      record(pending).fingerprint,
-    );
-  });
-
-  it.each(['Cursors Usage Mid Oct', 'Hostelworld'])(
-    'does not match a different payee named %s',
-    description => {
-      const pending = context({
-        description: 'Cursor Usage Mid Oct +18314259504 Us',
-      });
-      const completed = context({
-        status: 'completed',
-        description,
-      });
-
-      expect(findPendingMatch(completed, [record(pending)])).toBeUndefined();
-    },
-  );
-
-  it('does not match a similar payee outside the settlement window', () => {
-    const pending = context({
-      description: 'Cursor Usage Mid Oct +18314259504 Us',
-    });
-    const completed = context({
-      date: '2026-11-09T00:00:00.000Z',
-      status: 'completed',
-      description: 'Cursor Usage Mid Oct',
-    });
-
-    expect(findPendingMatch(completed, [record(pending)])).toBeUndefined();
-  });
-
-  it('does not match a different amount', () => {
-    const pending = context();
-    const completed = context({
-      status: 'completed',
-      originalAmount: -26,
-    });
-
-    expect(findPendingMatch(completed, [record(pending)])).toBeUndefined();
+  it('requires a unique record for a bank reference', () => {
+    const pending = context({ identifier: 'reference' });
+    const completed = context({ identifier: 'reference', status: 'completed' });
+    expect(
+      findPendingMatch(completed, [
+        record(pending),
+        record(pending, {
+          fingerprint: pendingFingerprint(pending, 1),
+        }),
+      ]),
+    ).toBeUndefined();
   });
 
   it('expires absent pending records only after seven days', () => {

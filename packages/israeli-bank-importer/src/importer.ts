@@ -9,7 +9,13 @@ import type {
   TransactionEntity,
 } from '@actual-app/core/types/models';
 
-import { mapCurrency } from './currency.js';
+import {
+  actualBankAmount,
+  canUpdateBankMatch,
+  matchByBankAmount,
+} from './amount-match.js';
+import type { BankAmount } from './amount-match.js';
+import { mapCurrency, normalizeCurrency } from './currency.js';
 import {
   toScrapeStartDate,
   transactionsOnOrAfter,
@@ -66,19 +72,17 @@ function toDate(value: string): string {
   return value.slice(0, 10);
 }
 
-async function findActualTransaction(
-  record: PendingRecord,
-): Promise<TransactionEntity | undefined> {
-  const transactions = await actual.getTransactions(
-    record.actualAccountId,
-    record.transactionDate,
-    record.transactionDate,
-  );
-  return transactions.find(
-    (transaction: TransactionEntity) =>
-      transaction.id === record.actualTransactionId ||
-      transaction.imported_id === record.fingerprint,
-  );
+function sourceBankAmount(transaction: SourceTransaction): BankAmount {
+  const currency = normalizeCurrency(transaction.originalCurrency);
+  return {
+    date: toDate(transaction.date),
+    amount: actual.utils.amountToInteger(
+      currency === 'ILS'
+        ? transaction.chargedAmount
+        : transaction.originalAmount,
+    ),
+    currency,
+  };
 }
 
 async function buildFields(
@@ -102,138 +106,184 @@ async function buildFields(
   };
 }
 
-async function recoverImportedTransactionId(
+type BankImportAccount = {
+  bankAmounts: BankAmount[];
+  transactions: TransactionEntity[];
+  visiblePendingIds: Set<string>;
+  records: Record<string, PendingRecord>;
+  seenPending: Set<string>;
+};
+
+async function importBankTransaction(
   context: SourceTransactionWithContext,
   importedId: string,
-): Promise<string | undefined> {
-  const date = toDate(context.transaction.date);
-  const transactions = await actual.getTransactions(
-    context.actualAccountId,
-    date,
-    date,
-  );
-  return transactions.find(
-    (transaction: TransactionEntity) => transaction.imported_id === importedId,
-  )?.id;
-}
-
-async function importPending(
-  context: SourceTransactionWithContext,
-  fingerprint: string,
-  existing: PendingRecord | undefined,
+  account: BankImportAccount,
   exchangeRateProvider: 'frankfurter' | 'bank-of-israel',
   config: ImporterConfig,
-): Promise<PendingRecord | undefined> {
-  const fields = await buildFields(context, exchangeRateProvider, fingerprint);
-  const now = new Date().toISOString();
+): Promise<void> {
+  const isPending = context.transaction.status === 'pending';
+  const exact = account.transactions.find(
+    transaction => transaction.imported_id === importedId,
+  );
+  if (exact && !isPending) {
+    return;
+  }
 
-  if (config.dryRun) {
-    log('pending_dry_run', {
+  const pendingPrefix = `pending:${context.companyId}:${context.sourceAccountNumber}:`;
+  const completedPrefix = `israeli-importer:${context.companyId}:${context.sourceAccountNumber}:`;
+  const candidates = account.transactions.filter(
+    transaction =>
+      !transaction.imported_id ||
+      (transaction.imported_id.startsWith(pendingPrefix) &&
+        (!isPending ||
+          !account.visiblePendingIds.has(transaction.imported_id))) ||
+      (isPending &&
+        transaction.cleared &&
+        transaction.imported_id.startsWith(completedPrefix)),
+  );
+  const pendingRecord = findPendingMatch(
+    context,
+    Object.values(account.records),
+  );
+  const direct =
+    exact ??
+    (pendingRecord &&
+      candidates.find(
+        transaction => transaction.imported_id === pendingRecord.fingerprint,
+      ));
+  const match = direct
+    ? { kind: 'match' as const, transaction: direct }
+    : matchByBankAmount(
+        sourceBankAmount(context.transaction),
+        account.bankAmounts,
+        candidates,
+        context.companyId === CompanyTypes.visaCal ? 7 : 3,
+        config.importFromDate,
+        transaction => {
+          const amount = actualBankAmount(transaction);
+          const record = account.records[transaction.imported_id ?? ''];
+          if (record && !transaction.original_currency) {
+            const currency = normalizeCurrency(record.originalCurrency);
+            if (currency !== 'ILS') {
+              return {
+                ...amount,
+                amount: actual.utils.amountToInteger(record.originalAmount),
+                currency,
+              };
+            }
+          }
+          return amount;
+        },
+      );
+
+  const existing = match.kind === 'match' ? match.transaction : undefined;
+  const previousId = existing?.imported_id;
+  if (previousId?.startsWith(pendingPrefix)) {
+    account.seenPending.add(previousId);
+  }
+  if (
+    isPending &&
+    direct?.imported_id === importedId &&
+    (direct.cleared || direct.reconciled)
+  ) {
+    return;
+  }
+  // Manual entries can be linked once posted without subjecting them to pending expiry.
+  if (
+    match.kind === 'review' ||
+    (existing && (!canUpdateBankMatch(existing) || (isPending && !previousId)))
+  ) {
+    const review = match.kind === 'review' ? match.candidates : [existing];
+    for (const transaction of review) {
+      if (transaction?.imported_id?.startsWith(pendingPrefix)) {
+        account.seenPending.add(transaction.imported_id);
+      }
+    }
+    log('bank_match_requires_review', {
       companyId: context.companyId,
-      sourceAccountNumber: context.sourceAccountNumber,
-      actualAccountId: context.actualAccountId,
-      importedId: fingerprint,
+      status: context.transaction.status,
+      date: toDate(context.transaction.date),
+      candidates: review.map(transaction => transaction?.id),
+      dryRun: config.dryRun,
     });
-    return existing;
+    return;
+  }
+  if (config.dryRun) {
+    log('bank_transaction_dry_run', {
+      companyId: context.companyId,
+      status: context.transaction.status,
+      matchedTransactionId: existing?.id,
+    });
+    return;
   }
 
-  let actualTransactionId = existing?.actualTransactionId;
+  const fields = await buildFields(context, exchangeRateProvider, importedId);
+  let transactionId = existing?.id;
   if (existing) {
-    const transaction = await findActualTransaction(existing);
-    if (transaction?.cleared || transaction?.reconciled) {
-      log('pending_user_managed', { transactionId: transaction.id });
-      return { ...existing, lastSeenAt: now };
-    }
-    if (transaction) {
-      const { payee_name: _payeeName, ...updateFields } = fields;
-      await actual.updateTransaction(transaction.id, updateFields);
-      actualTransactionId = transaction.id;
-    }
-  }
-
-  if (!actualTransactionId) {
+    const { payee_name: _payeeName, notes: _notes, ...updateFields } = fields;
+    await actual.updateTransaction(existing.id, updateFields);
+    Object.assign(existing, updateFields);
+    log('bank_transaction_matched', {
+      companyId: context.companyId,
+      status: context.transaction.status,
+      transactionId: existing.id,
+    });
+  } else {
+    const options = {
+      defaultCleared: !isPending,
+      dryRun: false,
+      matchByImportedIdOnly: true,
+    };
     const result = await actual.importTransactions(
       context.actualAccountId,
       [fields],
-      { defaultCleared: false, dryRun: false },
+      options,
     );
-    actualTransactionId =
-      result.added[0] ??
-      result.updated[0] ??
-      (await recoverImportedTransactionId(context, fingerprint));
-  }
-
-  if (!actualTransactionId) {
-    throw new Error(
-      `Could not locate imported pending transaction ${fingerprint}`,
-    );
-  }
-
-  return {
-    fingerprint,
-    actualTransactionId,
-    actualAccountId: context.actualAccountId,
-    companyId: context.companyId,
-    sourceAccountNumber: context.sourceAccountNumber,
-    firstSeenAt: existing?.firstSeenAt ?? now,
-    lastSeenAt: now,
-    transactionDate: toDate(context.transaction.date),
-    description: context.transaction.description,
-    originalAmount: context.transaction.originalAmount,
-    originalCurrency: context.transaction.originalCurrency,
-    sourceIdentifier: sourceIdentifier(context),
-  };
-}
-
-async function importCompleted(
-  context: SourceTransactionWithContext,
-  pendingRecords: PendingRecord[],
-  matchedPending: Set<string>,
-  exchangeRateProvider: 'frankfurter' | 'bank-of-israel',
-  config: ImporterConfig,
-): Promise<string | undefined> {
-  const importedId = completedImportedId(context);
-  const fields = await buildFields(context, exchangeRateProvider, importedId);
-  const pendingMatch = findPendingMatch(
-    context,
-    pendingRecords,
-    matchedPending,
-  );
-
-  if (config.dryRun) {
-    log('completed_dry_run', {
-      importedId,
-      pendingMatch: pendingMatch?.fingerprint,
-    });
-    return undefined;
-  }
-
-  if (pendingMatch) {
-    const existing = await findActualTransaction(pendingMatch);
-    if (existing && !existing.cleared && !existing.reconciled) {
-      const { payee_name: _payeeName, ...updateFields } = fields;
-      await actual.updateTransaction(existing.id, updateFields);
-      matchedPending.add(pendingMatch.fingerprint);
-      log('pending_settled', {
-        transactionId: existing.id,
+    if (result.errors.length > 0) {
+      throw new Error('Actual rejected a bank transaction import');
+    }
+    if (!isPending) {
+      log('completed_imported', {
         companyId: context.companyId,
+        sourceAccountNumber: context.sourceAccountNumber,
+        added: result.added.length,
+        updated: result.updated.length,
       });
-      return pendingMatch.fingerprint;
+    }
+    transactionId = result.added[0] ?? result.updated[0];
+    if (transactionId) {
+      account.transactions.push({
+        ...fields,
+        id: transactionId,
+        account: context.actualAccountId,
+      });
     }
   }
 
-  const result = await actual.importTransactions(
-    context.actualAccountId,
-    [fields],
-    { defaultCleared: true, dryRun: false },
-  );
-  log('completed_imported', {
-    companyId: context.companyId,
-    sourceAccountNumber: context.sourceAccountNumber,
-    added: result.added.length,
-    updated: result.updated.length,
-  });
-  return undefined;
+  const firstSeenAt = previousId
+    ? account.records[previousId]?.firstSeenAt
+    : undefined;
+  if (previousId?.startsWith(pendingPrefix)) {
+    delete account.records[previousId];
+  }
+  if (isPending && transactionId) {
+    const now = new Date().toISOString();
+    account.seenPending.add(importedId);
+    account.records[importedId] = {
+      fingerprint: importedId,
+      actualTransactionId: transactionId,
+      actualAccountId: context.actualAccountId,
+      companyId: context.companyId,
+      sourceAccountNumber: context.sourceAccountNumber,
+      firstSeenAt: firstSeenAt ?? now,
+      lastSeenAt: now,
+      transactionDate: toDate(context.transaction.date),
+      description: context.transaction.description,
+      originalAmount: context.transaction.originalAmount,
+      originalCurrency: context.transaction.originalCurrency,
+      sourceIdentifier: sourceIdentifier(context),
+    };
+  }
 }
 
 async function cleanUpStalePending(
@@ -243,6 +293,7 @@ async function cleanUpStalePending(
   config: ImporterConfig,
 ): Promise<void> {
   const now = new Date();
+  const accountTransactions = new Map<string, TransactionEntity[]>();
   for (const [fingerprint, record] of Object.entries(records)) {
     if (
       !successfulBanks.has(record.companyId) ||
@@ -252,7 +303,19 @@ async function cleanUpStalePending(
       continue;
     }
 
-    const transaction = await findActualTransaction(record);
+    let transactions = accountTransactions.get(record.actualAccountId);
+    if (!transactions) {
+      const current: TransactionEntity[] = await actual.getTransactions(
+        record.actualAccountId,
+        '',
+        '',
+      );
+      accountTransactions.set(record.actualAccountId, current);
+      transactions = current;
+    }
+    const transaction = transactions.find(
+      row => row.imported_id === fingerprint,
+    );
     if (!transaction || transaction.cleared || transaction.reconciled) {
       delete records[fingerprint];
       continue;
@@ -314,9 +377,6 @@ async function scrapeBank(
 
   const accounts = (result.accounts ?? []) as SourceAccount[];
   const actualAccounts = await actual.getAccounts();
-  const pendingRecords = Object.values(records);
-  const matchedPending = new Set<string>();
-
   for (const sourceAccount of accounts) {
     const sourceAccountNumber = String(sourceAccount.accountNumber);
     const target = selectTarget(sourceAccountNumber, bank.targets);
@@ -364,42 +424,74 @@ async function scrapeBank(
       transaction,
     }));
 
-    for (const context of contexts.filter(
-      context => context.transaction.status === 'completed',
-    )) {
-      const settledFingerprint = await importCompleted(
-        context,
-        pendingRecords,
-        matchedPending,
-        exchangeRateProvider,
-        config,
-      );
-      if (settledFingerprint) {
-        delete records[settledFingerprint];
-      }
+    if (contexts.length === 0) {
+      continue;
     }
+    const completedReferences = new Set(
+      sourceTransactions
+        .filter(
+          transaction =>
+            transaction.status === 'completed' &&
+            transaction.identifier != null,
+        )
+        .map(transaction => String(transaction.identifier)),
+    );
+    const isAlreadyPosted = (transaction: SourceTransaction) =>
+      transaction.status === 'pending' &&
+      transaction.identifier != null &&
+      completedReferences.has(String(transaction.identifier));
+    const account = {
+      bankAmounts: sourceTransactions
+        .filter(transaction => !isAlreadyPosted(transaction))
+        .map(sourceBankAmount),
+      transactions: await actual.getTransactions(
+        target.actualAccountId,
+        '',
+        '',
+      ),
+      visiblePendingIds: new Set<string>(),
+      records,
+      seenPending,
+    };
 
     const occurrenceCounts = new Map<string, number>();
     for (const context of contexts.filter(
-      context => context.transaction.status === 'pending',
+      context => context.transaction.status === 'completed',
     )) {
-      const baseFingerprint = pendingFingerprint(context);
-      const occurrence = occurrenceCounts.get(baseFingerprint) ?? 0;
-      occurrenceCounts.set(baseFingerprint, occurrence + 1);
-      const fingerprint = pendingFingerprint(context, occurrence);
-      const record = await importPending(
+      const baseId = completedImportedId(context);
+      const occurrence = occurrenceCounts.get(baseId) ?? 0;
+      occurrenceCounts.set(baseId, occurrence + 1);
+      await importBankTransaction(
         context,
-        fingerprint,
-        records[fingerprint],
+        completedImportedId(context, occurrence),
+        account,
         exchangeRateProvider,
         config,
       );
-      seenPending.add(fingerprint);
-      if (record) {
-        records[fingerprint] = record;
-      } else {
-        delete records[fingerprint];
-      }
+    }
+
+    const pending = contexts
+      .filter(
+        context =>
+          context.transaction.status === 'pending' &&
+          !isAlreadyPosted(context.transaction),
+      )
+      .map(context => {
+        const baseFingerprint = pendingFingerprint(context);
+        const occurrence = occurrenceCounts.get(baseFingerprint) ?? 0;
+        occurrenceCounts.set(baseFingerprint, occurrence + 1);
+        const fingerprint = pendingFingerprint(context, occurrence);
+        account.visiblePendingIds.add(fingerprint);
+        return { context, fingerprint };
+      });
+    for (const { context, fingerprint } of pending) {
+      await importBankTransaction(
+        context,
+        fingerprint,
+        account,
+        exchangeRateProvider,
+        config,
+      );
     }
   }
 }

@@ -19,8 +19,9 @@ const supportedTransactionCurrencies = new Set<string>(
 
 export type CurrencyMapping = Pick<
   ImportTransactionEntity,
-  'amount' | 'original_amount' | 'original_currency' | 'notes'
+  'original_amount' | 'original_currency' | 'notes'
 > & {
+  amount: number;
   exchange_rate?: string;
   exchange_rate_date?: string;
   isEstimate: boolean;
