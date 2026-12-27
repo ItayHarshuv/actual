@@ -124,6 +124,7 @@ import {
   clearTransactionCurrency,
   convertForeignAmount,
   convertMainAmountToForeign,
+  getDisplayedTransactionCurrency,
   isTransactionCurrency,
   setTransactionCurrencyAmount,
   transactionCurrencyCodes,
@@ -1007,11 +1008,11 @@ const Transaction = memo(function Transaction({
   const [transaction, setTransaction] = useState(() =>
     serializeTransaction(originalTransaction, showZeroInDeposit),
   );
-  const displayedCurrency =
-    transaction.original_currency ||
-    transactionAccount?.currency ||
-    defaultCurrencyCode ||
-    '';
+  const displayedCurrency = getDisplayedTransactionCurrency(
+    transaction,
+    transactionAccount?.currency,
+    defaultCurrencyCode,
+  );
   const isPreview = isPreviewId(transaction.id);
 
   if (

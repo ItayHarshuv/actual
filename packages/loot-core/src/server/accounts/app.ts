@@ -39,6 +39,7 @@ import { getServer } from '../server-config';
 import { batchMessages } from '../sync';
 import { undoable, withUndo } from '../undo';
 
+import { getAccountCurrencyBalances } from './currency-balances';
 import * as link from './link';
 import { getStartingBalancePayee } from './payees';
 import { revalueForeignAccounts } from './revaluation';
@@ -305,34 +306,10 @@ async function getAccounts(): Promise<AccountEntity[]> {
   const revaluationsByAccount = new Map(
     revaluations.map(revaluation => [revaluation.acct, revaluation]),
   );
-  const nativeBalances = await db.all<{
-    id: db.DbAccount['id'];
-    balance: number | null;
-  }>(
-    `SELECT a.id,
-            SUM(
-              CASE
-                WHEN t.original_currency = a.currency
-                     AND t.original_amount IS NOT NULL
-                  THEN t.original_amount
-                WHEN t.original_currency IS NULL
-                     OR t.original_currency = a.currency
-                  THEN t.amount
-                ELSE 0
-              END
-            ) AS balance
-       FROM accounts a
-       LEFT JOIN transactions t
-         ON t.acct = a.id AND t.tombstone = 0 AND t.isParent = 0
-            AND t.is_currency_revaluation = 0
-      WHERE a.tombstone = 0 AND a.currency IS NOT NULL
-      GROUP BY a.id`,
-  );
-  const nativeBalancesByAccount = new Map(
-    nativeBalances.map(({ id, balance }) => [id, balance ?? 0]),
-  );
+  const nativeBalancesByAccount = await getAccountCurrencyBalances();
   return dbAccounts.map(dbAccount => {
     const revaluation = revaluationsByAccount.get(dbAccount.id);
+    const currencyBalance = nativeBalancesByAccount.get(dbAccount.id);
     return {
       id: dbAccount.id,
       name: dbAccount.name,
@@ -364,7 +341,9 @@ async function getAccounts(): Promise<AccountEntity[]> {
         revaluation?.exchange_rate_date ??
         dbAccount.last_revaluation_rate_date ??
         null,
-      currency_native_balance: nativeBalancesByAccount.get(dbAccount.id) ?? 0,
+      currency_native_balance: currencyBalance?.hasMissingRate
+        ? undefined
+        : (currencyBalance?.nativeBalance ?? 0),
     } satisfies AccountEntity;
   });
 }

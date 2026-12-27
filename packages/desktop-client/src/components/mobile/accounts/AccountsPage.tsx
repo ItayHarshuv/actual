@@ -245,10 +245,12 @@ function AccountListItem({
                 }}
                 data-testid="account-balance-account-currency"
               >
-                {formatCurrencyAmount(
-                  account.currency_native_balance ?? 0,
-                  accountCurrency,
-                )}
+                {account.currency_native_balance == null
+                  ? '—'
+                  : formatCurrencyAmount(
+                      account.currency_native_balance,
+                      accountCurrency,
+                    )}
               </Text>
             )}
           </View>

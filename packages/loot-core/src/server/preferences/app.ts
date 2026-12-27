@@ -2,7 +2,7 @@ import * as asyncStorage from '../../platform/server/asyncStorage';
 import { fetch } from '../../platform/server/fetch';
 import * as fs from '../../platform/server/fs';
 import { exchangeRateCurrencies } from '../../shared/currencies';
-import { currentDay } from '../../shared/months';
+import { currentDay, subDays } from '../../shared/months';
 import { stringToInteger } from '../../shared/util';
 import type {
   GlobalPrefs,
@@ -91,11 +91,13 @@ export async function getExchangeRate({
   target,
   date,
   provider = 'frankfurter',
+  preferCached = false,
 }: {
   source: string;
   target: string;
   date?: string;
   provider?: ExchangeRateProvider;
+  preferCached?: boolean;
 }): Promise<ExchangeRate> {
   if (!supportedCurrencies.has(source) || !supportedCurrencies.has(target)) {
     throw new Error('Unsupported currency');
@@ -115,6 +117,17 @@ export async function getExchangeRate({
     'SELECT value FROM preferences WHERE id = ?',
     [cacheId],
   );
+  if (
+    preferCached &&
+    requestedDate &&
+    requestedDate <= currentDay() &&
+    cached
+  ) {
+    const result = JSON.parse(cached.value) as ExchangeRate;
+    if (Number.isFinite(result.rate) && result.rate > 0) {
+      return { ...result, isCached: true };
+    }
+  }
   const latestCached =
     cacheId === latestCacheId
       ? cached
@@ -125,7 +138,7 @@ export async function getExchangeRate({
 
   const historicalQuery =
     requestedDate && requestedDate <= currentDay()
-      ? `&from=${requestedDate}&to=${requestedDate}`
+      ? `&from=${preferCached ? subDays(requestedDate, 7) : requestedDate}&to=${requestedDate}`
       : '';
 
   const controller = new AbortController();
@@ -179,7 +192,7 @@ export async function getExchangeRate({
                 quote: string;
                 rate: number;
               }>
-            )[0];
+            ).sort((a, b) => b.date.localeCompare(a.date))[0];
             return frankfurterRate
               ? {
                   source: frankfurterRate.base,
@@ -208,7 +221,7 @@ export async function getExchangeRate({
       id: cacheId,
       value: JSON.stringify(result),
     });
-    if (cacheId !== latestCacheId) {
+    if (cacheId !== latestCacheId && !preferCached) {
       await db.update('preferences', {
         id: latestCacheId,
         value: JSON.stringify(result),

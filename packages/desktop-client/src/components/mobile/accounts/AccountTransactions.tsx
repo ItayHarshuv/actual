@@ -224,10 +224,13 @@ function TransactionListWithPreviews({
       balanceSubtext={
         isForeignCurrency
           ? t('{{amount}} in account currency', {
-              amount: formatCurrencyAmount(
-                account.currency_native_balance ?? 0,
-                accountCurrency,
-              ),
+              amount:
+                account.currency_native_balance == null
+                  ? '—'
+                  : formatCurrencyAmount(
+                      account.currency_native_balance,
+                      accountCurrency,
+                    ),
             })
           : undefined
       }

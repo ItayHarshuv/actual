@@ -5,6 +5,7 @@ import type { TransactionEntity } from 'loot-core/types/models';
 import {
   convertForeignAmount,
   convertMainAmountToForeign,
+  getDisplayedTransactionCurrency,
   setTransactionCurrencyAmount,
 } from './transactionCurrency';
 
@@ -13,6 +14,32 @@ const { send } = vi.hoisted(() => ({
 }));
 
 vi.mock('loot-core/platform/client/connection', () => ({ send }));
+
+describe('getDisplayedTransactionCurrency', () => {
+  it('displays the budget currency on a base-currency transfer into a foreign account', () => {
+    expect(
+      getDisplayedTransactionCurrency(
+        { transfer_id: 'outgoing' },
+        'EUR',
+        'ILS',
+      ),
+    ).toBe('ILS');
+  });
+
+  it('preserves the original transfer currency when the budget currency differs', () => {
+    expect(
+      getDisplayedTransactionCurrency(
+        { transfer_id: 'outgoing', original_currency: 'EUR' },
+        'USD',
+        'ILS',
+      ),
+    ).toBe('EUR');
+  });
+
+  it('uses the account currency for ordinary transactions', () => {
+    expect(getDisplayedTransactionCurrency({}, 'EUR', 'ILS')).toBe('EUR');
+  });
+});
 
 describe('setTransactionCurrencyAmount', () => {
   it('requests the rate for the transaction date', async () => {

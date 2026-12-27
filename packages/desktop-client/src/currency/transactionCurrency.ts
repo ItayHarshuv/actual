@@ -15,6 +15,19 @@ export function isTransactionCurrency(
   return transactionCurrencyCodes.some(currency => currency === code);
 }
 
+export function getDisplayedTransactionCurrency(
+  transaction: Pick<TransactionEntity, 'original_currency' | 'transfer_id'>,
+  accountCurrency: string | null | undefined,
+  defaultCurrency: string | undefined,
+): string {
+  return (
+    transaction.original_currency ||
+    (transaction.transfer_id ? defaultCurrency : accountCurrency) ||
+    defaultCurrency ||
+    ''
+  );
+}
+
 export async function setTransactionCurrencyAmount(
   transaction: TransactionEntity,
   originalAmount: IntegerAmount,

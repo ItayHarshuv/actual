@@ -81,6 +81,7 @@ import { createSingleTimeScheduleFromTransaction } from '@desktop-client/compone
 import { AmountInput } from '@desktop-client/components/util/AmountInput';
 import {
   clearTransactionCurrency,
+  getDisplayedTransactionCurrency,
   isTransactionCurrency,
   setTransactionCurrencyAmount,
   transactionCurrencyCodes,
@@ -631,10 +632,11 @@ const TransactionEditInner = memo<TransactionEditInnerProps>(
     const transactionAccount = accounts.find(
       account => account.id === unserializedTransactions[0]?.account,
     );
-    const displayedCurrency =
-      transaction.original_currency ||
-      transactionAccount?.currency ||
-      defaultCurrencyCode;
+    const displayedCurrency = getDisplayedTransactionCurrency(
+      transaction,
+      transactionAccount?.currency,
+      defaultCurrencyCode,
+    );
     const totalAmountDraftRef = useRef(transaction.amount);
 
     useEffect(() => {

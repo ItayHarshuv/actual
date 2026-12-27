@@ -75,7 +75,7 @@ export function handleGlobalEvents(store: AppStore, queryClient: QueryClient) {
       });
     }
 
-    if (tables.includes('accounts')) {
+    if (tables.includes('accounts') || tables.includes('transactions')) {
       promises.push(
         queryClient.invalidateQueries({
           queryKey: accountQueries.lists(),

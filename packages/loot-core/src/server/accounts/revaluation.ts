@@ -6,6 +6,7 @@ import type { AccountEntity } from '../../types/models';
 import * as db from '../db';
 import { getExchangeRate } from '../preferences/app';
 
+import { getAccountCurrencyBalances } from './currency-balances';
 import { createPayee } from './payees';
 import { calculateCurrencyRevaluation } from './revaluation-utils';
 
@@ -102,41 +103,16 @@ async function revalueAccount(
     didUpdateRate = true;
   }
 
-  const balances = await db.first<{
-    native_balance: number | null;
-    carrying_balance: number | null;
-  }>(
-    `SELECT
-       SUM(
-         CASE
-           WHEN original_currency = ? AND original_amount IS NOT NULL
-             THEN original_amount
-           WHEN original_currency IS NULL OR original_currency = ? THEN amount
-           ELSE 0
-         END
-       ) AS native_balance,
-       SUM(
-         CASE
-           WHEN original_currency = ? AND original_amount IS NOT NULL
-             THEN amount
-           WHEN original_currency IS NULL OR original_currency = ? THEN amount
-           ELSE 0
-         END
-       ) AS carrying_balance
-     FROM transactions
-     WHERE acct = ? AND tombstone = 0 AND isParent = 0
-       AND is_currency_revaluation = 0`,
-    [
-      account.currency,
-      account.currency,
-      account.currency,
-      account.currency,
-      account.id,
-    ],
+  const balances = (await getAccountCurrencyBalances(account.id)).get(
+    account.id,
   );
+  if (balances?.hasMissingRate) {
+    // Do not revalue a partially converted account balance.
+    return didUpdateRate;
+  }
   const amount = calculateCurrencyRevaluation({
-    nativeBalance: balances?.native_balance ?? 0,
-    carryingBalance: balances?.carrying_balance ?? 0,
+    nativeBalance: balances?.nativeBalance ?? 0,
+    carryingBalance: balances?.carryingBalance ?? 0,
     exchangeRate,
   });
 

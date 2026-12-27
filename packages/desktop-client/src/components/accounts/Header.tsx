@@ -349,10 +349,13 @@ export function AccountHeader({
                 }}
               >
                 {t('{{amount}} in account currency', {
-                  amount: formatCurrencyAmount(
-                    account.currency_native_balance ?? 0,
-                    accountCurrency,
-                  ),
+                  amount:
+                    account.currency_native_balance == null
+                      ? '—'
+                      : formatCurrencyAmount(
+                          account.currency_native_balance,
+                          accountCurrency,
+                        ),
                 })}
               </Text>
             )}
@@ -922,10 +925,13 @@ function AccountMenu({
           }}
         >
           {t('Native balance: {{amount}}', {
-            amount: formatCurrencyAmount(
-              account.currency_native_balance ?? 0,
-              accountCurrency,
-            ),
+            amount:
+              account.currency_native_balance == null
+                ? '—'
+                : formatCurrencyAmount(
+                    account.currency_native_balance,
+                    accountCurrency,
+                  ),
           })}
         </Text>
       )}

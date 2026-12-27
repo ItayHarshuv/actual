@@ -86,7 +86,7 @@ export function listenForSyncEvent(store: AppStore, queryClient: QueryClient) {
         });
       }
 
-      if (tables.includes('accounts')) {
+      if (tables.includes('accounts') || tables.includes('transactions')) {
         void queryClient.invalidateQueries({
           queryKey: accountQueries.lists(),
         });
