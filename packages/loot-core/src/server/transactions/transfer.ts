@@ -1,4 +1,6 @@
 // @ts-strict-ignore
+import { getTransferCurrency } from '../../shared/transfer';
+import type { TransactionEntity } from '../../types/models';
 import * as db from '../db';
 
 import { runRules } from './transaction-rules';
@@ -61,6 +63,7 @@ export async function addTransfer(transaction, transferredAccount) {
   const transferTransaction = {
     account: transferredAccount,
     amount: -transaction.amount,
+    ...getTransferCurrency(transaction),
     payee: fromPayee,
     date: transaction.date,
     transfer_id: transaction.id,
@@ -117,8 +120,30 @@ export async function removeTransfer(transaction) {
   return { id: transaction.id, transfer_id: null };
 }
 
-export async function updateTransfer(transaction, transferredAccount) {
+export async function updateTransfer(
+  transaction: TransactionEntity,
+  transferredAccount: string,
+  changes?: Partial<TransactionEntity>,
+) {
   const payee = await getPayee(transaction.account);
+
+  // Older transfers may have currency details on only one side. Preserve them
+  // when the other side is edited without changing its amount or currency.
+  if (
+    !transaction.original_currency &&
+    changes &&
+    changes.original_currency === undefined
+  ) {
+    const counterpart = await db.getTransaction(transaction.transfer_id);
+    if (
+      counterpart?.original_currency &&
+      counterpart.amount === -transaction.amount
+    ) {
+      const currency = getTransferCurrency(counterpart);
+      await db.updateTransaction({ id: transaction.id, ...currency });
+      transaction = { ...transaction, ...currency };
+    }
+  }
 
   await db.updateTransaction({
     id: transaction.transfer_id,
@@ -129,6 +154,7 @@ export async function updateTransfer(transaction, transferredAccount) {
     date: transaction.date,
     notes: transaction.notes,
     amount: -transaction.amount,
+    ...getTransferCurrency(transaction),
     schedule: transaction.schedule,
   });
 
@@ -152,7 +178,10 @@ export async function onDelete(transaction) {
   }
 }
 
-export async function onUpdate(transaction) {
+export async function onUpdate(
+  transaction,
+  changes?: Partial<TransactionEntity>,
+) {
   const transferredAccount = await getTransferredAccount(transaction);
 
   if (transaction.is_parent) {
@@ -168,6 +197,6 @@ export async function onUpdate(transaction) {
   }
 
   if (transferredAccount && transaction.transfer_id) {
-    return updateTransfer(transaction, transferredAccount);
+    return updateTransfer(transaction, transferredAccount, changes);
   }
 }

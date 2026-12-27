@@ -1,8 +1,11 @@
 // @ts-strict-ignore
 import { expectSnapshotWithDiffer } from '../../mocks/util';
 import * as db from '../db';
+import { handlers } from '../main';
 
 import * as transfer from './transfer';
+
+import { batchUpdateTransactions } from '.';
 
 beforeEach(global.emptyDatabase());
 
@@ -50,6 +53,193 @@ type Transaction = {
 };
 
 describe('Transfer', () => {
+  test.each([
+    ['two', 'EUR', 'EUR'],
+    ['three', 'EUR', 'EUR'],
+    ['two', 'USD', 'USD'],
+    ['two', 'EUR', null],
+  ])(
+    'mirrors foreign currency transfers to %s in %s (account currency %s)',
+    async (account, currency, destinationCurrency) => {
+      await prepareDatabase();
+      await db.update('accounts', { id: 'one', currency });
+      await db.update('accounts', {
+        id: account,
+        currency: destinationCurrency,
+      });
+      const payee = await db.first<db.DbPayee>(
+        'SELECT * FROM payees WHERE transfer_acct = ?',
+        [account],
+      );
+      await batchUpdateTransactions({
+        added: [
+          {
+            id: 'foreign-transfer',
+            account: 'one',
+            payee: payee.id,
+            date: '2017-01-01',
+            amount: -42500,
+            original_amount: -10000,
+            original_currency: currency,
+            exchange_rate: '4.25',
+            exchange_rate_date: '2016-12-30',
+          },
+        ],
+      });
+      const outgoing = await db.getTransaction('foreign-transfer');
+      expect(await db.getTransaction(outgoing.transfer_id)).toMatchObject({
+        account,
+        amount: 42500,
+        original_amount: 10000,
+        original_currency: currency,
+        exchange_rate: '4.25',
+        exchange_rate_date: '2016-12-30',
+      });
+
+      if (destinationCurrency === currency) {
+        const accounts = await handlers['accounts-get']();
+        expect(accounts.find(item => item.id === 'one')).toMatchObject({
+          currency_native_balance: -10000,
+        });
+        expect(accounts.find(item => item.id === account)).toMatchObject({
+          currency_native_balance: 10000,
+        });
+      }
+
+      // Simulate a transfer created before currency metadata was mirrored.
+      await db.updateTransaction({
+        id: outgoing.transfer_id,
+        original_amount: null,
+        original_currency: null,
+        exchange_rate: null,
+        exchange_rate_date: null,
+      });
+      await batchUpdateTransactions({
+        updated: [{ id: outgoing.transfer_id, notes: 'Existing transfer' }],
+      });
+      expect(await db.getTransaction(outgoing.transfer_id)).toMatchObject({
+        original_amount: 10000,
+        original_currency: currency,
+        exchange_rate: '4.25',
+        exchange_rate_date: '2016-12-30',
+      });
+
+      await batchUpdateTransactions({
+        updated: [
+          {
+            id: outgoing.transfer_id,
+            amount: 90000,
+            original_amount: 20000,
+            exchange_rate: '4.5',
+            exchange_rate_date: '2017-01-02',
+            date: '2017-01-02',
+          },
+        ],
+      });
+      expect(await db.getTransaction(outgoing.id)).toMatchObject({
+        amount: -90000,
+        original_amount: -20000,
+        original_currency: currency,
+        exchange_rate: '4.5',
+        exchange_rate_date: '2017-01-02',
+        date: '2017-01-02',
+      });
+
+      await batchUpdateTransactions({
+        updated: [
+          {
+            id: outgoing.id,
+            original_amount: null,
+            original_currency: null,
+            exchange_rate: null,
+            exchange_rate_date: null,
+          },
+        ],
+      });
+      expect(await db.getTransaction(outgoing.transfer_id)).toMatchObject({
+        amount: 90000,
+        original_amount: null,
+        original_currency: null,
+        exchange_rate: null,
+        exchange_rate_date: null,
+      });
+    },
+  );
+
+  test('converts an existing foreign-currency deposit into a transfer', async () => {
+    await prepareDatabase();
+    const payee = await db.first<db.DbPayee>(
+      'SELECT * FROM payees WHERE transfer_acct = ?',
+      ['two'],
+    );
+    const id = await db.insertTransaction({
+      account: 'one',
+      date: '2017-01-01',
+      amount: 42500,
+      original_amount: 10000,
+      original_currency: 'EUR',
+      exchange_rate: '4.25',
+      exchange_rate_date: '2016-12-30',
+    });
+    await batchUpdateTransactions({ updated: [{ id, payee: payee.id }] });
+    const incoming = await db.getTransaction(id);
+    expect(await db.getTransaction(incoming.transfer_id)).toMatchObject({
+      account: 'two',
+      amount: -42500,
+      original_amount: -10000,
+      original_currency: 'EUR',
+      exchange_rate: '4.25',
+      exchange_rate_date: '2016-12-30',
+    });
+  });
+
+  test('keeps both transfer amounts balanced when conversion fees change', async () => {
+    await prepareDatabase();
+    const payee = await db.first<db.DbPayee>(
+      'SELECT * FROM payees WHERE transfer_acct = ?',
+      ['two'],
+    );
+    await batchUpdateTransactions({
+      added: [
+        {
+          id: 'foreign-transfer',
+          account: 'one',
+          payee: payee.id,
+          date: '2017-01-01',
+          amount: -40000,
+          original_amount: -10000,
+          original_currency: 'EUR',
+          exchange_rate: '4',
+          exchange_rate_date: '2016-12-30',
+        },
+      ],
+    });
+    await handlers['account-update']({
+      id: 'one',
+      name: 'one',
+      conversion_fee_percent: 5,
+    });
+    const outgoing = await db.getTransaction('foreign-transfer');
+    expect(outgoing).toMatchObject({ amount: -42000, original_amount: -10000 });
+    await handlers['account-update']({
+      id: 'two',
+      name: 'two',
+      conversion_fee_percent: 10,
+      exchange_rate_provider: 'frankfurter',
+    });
+    expect(await db.getTransaction(outgoing.id)).toMatchObject({
+      amount: -42000,
+      original_amount: -10000,
+    });
+    expect(await db.getTransaction(outgoing.transfer_id)).toMatchObject({
+      amount: 42000,
+      original_amount: 10000,
+      original_currency: 'EUR',
+      exchange_rate: '4',
+      exchange_rate_date: '2016-12-30',
+    });
+  });
+
   test('transfers are properly inserted/updated/deleted', async () => {
     await prepareDatabase();
 

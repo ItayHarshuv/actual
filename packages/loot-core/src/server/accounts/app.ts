@@ -10,6 +10,7 @@ import { exchangeRateCurrencies } from '../../shared/currencies';
 import { isNonProductionEnvironment } from '../../shared/environment';
 import { dayFromDate } from '../../shared/months';
 import * as monthUtils from '../../shared/months';
+import { getTransferCurrency } from '../../shared/transfer';
 import { amountToInteger } from '../../shared/util';
 import type {
   AccountEntity,
@@ -125,6 +126,9 @@ async function updateAccount({
   const hasCurrencyChange =
     accountCurrency !== undefined &&
     accountCurrency !== (existingAccount?.currency ?? null);
+  const hasConversionFeeChange =
+    conversionFeePercent !== undefined &&
+    conversionFeePercent !== (existingAccount?.conversion_fee_percent ?? 0);
   const hasProviderChange =
     exchangeRateProvider !== undefined &&
     exchangeRateProvider !==
@@ -151,10 +155,8 @@ async function updateAccount({
     }),
   });
 
-  if (
-    conversionFeePercent !== undefined ||
-    exchangeRateProvider !== undefined
-  ) {
+  let updatedTransfer = false;
+  if (hasConversionFeeChange || hasProviderChange) {
     const transactions = await db.all<
       Pick<
         db.DbTransaction,
@@ -163,9 +165,12 @@ async function updateAccount({
         | 'original_amount'
         | 'original_currency'
         | 'exchange_rate'
+        | 'exchange_rate_date'
+        | 'transferred_id'
       >
     >(
-      `SELECT id, date, original_amount, original_currency, exchange_rate
+      `SELECT id, date, original_amount, original_currency, exchange_rate,
+              exchange_rate_date, transferred_id
        FROM transactions
        WHERE acct = ? AND tombstone = 0 AND original_amount IS NOT NULL
          AND original_currency IS NOT NULL`,
@@ -183,10 +188,19 @@ async function updateAccount({
     const fetchedRates = new Map<string, { rate: number; date: string }>();
 
     for (const transaction of transactions) {
+      // A conversion fee applies to the outgoing side of a transfer only.
+      if (
+        transaction.transferred_id &&
+        transaction.original_amount != null &&
+        transaction.original_amount > 0 &&
+        !hasProviderChange
+      ) {
+        continue;
+      }
       let exchangeRate = Number(transaction.exchange_rate);
       let exchangeRateDate: string | undefined;
       if (
-        exchangeRateProvider !== undefined &&
+        hasProviderChange &&
         transaction.original_currency &&
         defaultCurrency?.value
       ) {
@@ -220,27 +234,47 @@ async function updateAccount({
         Number.isFinite(exchangeRate) &&
         exchangeRate > 0
       ) {
-        await db.update('transactions', {
-          id: transaction.id,
-          amount: Math.round(
-            transaction.original_amount *
-              exchangeRate *
-              (transaction.original_amount < 0
-                ? 1 + effectiveFeePercent / 100
-                : 1),
-          ),
-          ...(exchangeRateDate && {
-            exchange_rate: String(exchangeRate),
-            exchange_rate_date: exchangeRateDate,
-          }),
+        const amount = Math.round(
+          transaction.original_amount *
+            exchangeRate *
+            (transaction.original_amount < 0
+              ? 1 + effectiveFeePercent / 100
+              : 1),
+        );
+        const rateFields = {
+          exchange_rate: String(exchangeRate),
+          exchange_rate_date:
+            exchangeRateDate ?? transaction.exchange_rate_date,
+        };
+        await batchMessages(async () => {
+          await db.update('transactions', {
+            id: transaction.id,
+            amount,
+            ...rateFields,
+          });
+          if (transaction.transferred_id) {
+            await db.update('transactions', {
+              id: transaction.transferred_id,
+              amount: -amount,
+              ...getTransferCurrency({ ...transaction, ...rateFields }),
+            });
+            updatedTransfer = true;
+          }
         });
       }
     }
   }
 
-  if (hasCurrencyChange || hasProviderChange || hasRevaluationCategoryChange) {
+  if (
+    hasCurrencyChange ||
+    hasProviderChange ||
+    hasRevaluationCategoryChange ||
+    updatedTransfer
+  ) {
     try {
-      if (await revalueForeignAccounts({ accountId: id })) {
+      if (
+        await revalueForeignAccounts(updatedTransfer ? {} : { accountId: id })
+      ) {
         connection.send('sync-event', {
           type: 'success',
           tables: ['accounts', 'transactions'],

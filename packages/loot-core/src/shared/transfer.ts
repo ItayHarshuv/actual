@@ -1,5 +1,23 @@
 import type { TransactionEntity } from '../types/models';
 
+export function getTransferCurrency(
+  transaction: Pick<
+    TransactionEntity,
+    | 'original_amount'
+    | 'original_currency'
+    | 'exchange_rate'
+    | 'exchange_rate_date'
+  >,
+) {
+  return {
+    original_amount:
+      transaction.original_amount == null ? null : -transaction.original_amount,
+    original_currency: transaction.original_currency ?? null,
+    exchange_rate: transaction.exchange_rate ?? null,
+    exchange_rate_date: transaction.exchange_rate_date ?? null,
+  };
+}
+
 export function validForTransfer(
   fromTransaction: TransactionEntity,
   toTransaction: TransactionEntity,

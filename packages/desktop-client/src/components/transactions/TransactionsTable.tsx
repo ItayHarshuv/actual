@@ -1129,18 +1129,25 @@ const Transaction = memo(function Transaction({
       originalTransaction.original_currency
     ) {
       const parsedAmount = evalArithmetic(value, null);
+      if (parsedAmount == null) {
+        return;
+      }
+      const enteredAmount = amountToInteger(parsedAmount);
+      const isWithdrawal =
+        originalTransaction.amount < 0 ||
+        (!originalTransaction.amount && !showZeroInDeposit);
+      const originalAmount = isWithdrawal
+        ? -Math.abs(enteredAmount)
+        : Math.abs(enteredAmount);
       const exchangeRate = Number(originalTransaction.exchange_rate);
-      if (
-        parsedAmount != null &&
-        Number.isFinite(exchangeRate) &&
-        exchangeRate > 0
-      ) {
-        const enteredAmount = amountToInteger(parsedAmount);
-        const originalAmount =
-          originalTransaction.amount < 0
-            ? -Math.abs(enteredAmount)
-            : Math.abs(enteredAmount);
-        const updatedTransaction = {
+      const saveForeignAmount = (updatedTransaction: TransactionEntity) => {
+        setTransaction(
+          serializeTransaction(updatedTransaction, showZeroInDeposit),
+        );
+        onSave(updatedTransaction, subtransactions, 'original_amount');
+      };
+      if (Number.isFinite(exchangeRate) && exchangeRate > 0) {
+        saveForeignAmount({
           ...originalTransaction,
           amount: convertForeignAmount(
             originalAmount,
@@ -1148,11 +1155,29 @@ const Transaction = memo(function Transaction({
             conversionFeePercent,
           ),
           original_amount: originalAmount,
-        };
-        setTransaction(
-          serializeTransaction(updatedTransaction, showZeroInDeposit),
-        );
-        onSave(updatedTransaction, subtransactions, 'original_amount');
+        });
+      } else if (isTransactionCurrency(defaultCurrencyCode)) {
+        void setTransactionCurrencyAmount(
+          originalTransaction,
+          originalAmount,
+          originalTransaction.original_currency,
+          defaultCurrencyCode,
+          conversionFeePercent,
+          exchangeRateProvider,
+        )
+          .then(saveForeignAmount)
+          .catch(() => {
+            dispatch(
+              addNotification({
+                notification: {
+                  type: 'error',
+                  message: t(
+                    'Could not load an exchange rate. Connect to the internet once to cache a rate.',
+                  ),
+                },
+              }),
+            );
+          });
       }
       return;
     }
@@ -1253,15 +1278,15 @@ const Transaction = memo(function Transaction({
       if (
         (name === 'credit' || name === 'debit') &&
         deserialized.original_currency &&
-        deserialized.exchange_rate
+        isTransactionCurrency(defaultCurrencyCode)
       ) {
-        const exchangeRate = Number(deserialized.exchange_rate);
-        if (Number.isFinite(exchangeRate) && exchangeRate > 0) {
+        const saveMainAmount = (transactionWithRate: TransactionEntity) => {
           const updatedTransaction = {
-            ...deserialized,
+            ...transactionWithRate,
+            amount: deserialized.amount,
             original_amount: convertMainAmountToForeign(
               deserialized.amount,
-              exchangeRate,
+              Number(transactionWithRate.exchange_rate),
               conversionFeePercent,
             ),
           };
@@ -1269,8 +1294,37 @@ const Transaction = memo(function Transaction({
             serializeTransaction(updatedTransaction, showZeroInDeposit),
           );
           onSave(updatedTransaction, subtransactions, 'amount');
-          return;
+        };
+        const exchangeRate = Number(deserialized.exchange_rate);
+        if (Number.isFinite(exchangeRate) && exchangeRate > 0) {
+          saveMainAmount(deserialized);
+        } else {
+          void setTransactionCurrencyAmount(
+            deserialized,
+            0,
+            deserialized.original_currency,
+            defaultCurrencyCode,
+            conversionFeePercent,
+            exchangeRateProvider,
+          )
+            .then(saveMainAmount)
+            .catch(() => {
+              dispatch(
+                addNotification({
+                  notification: {
+                    type: 'error',
+                    message: t(
+                      'Could not load an exchange rate. Connect to the internet once to cache a rate.',
+                    ),
+                  },
+                }),
+              );
+              setTransaction(
+                serializeTransaction(originalTransaction, showZeroInDeposit),
+              );
+            });
         }
+        return;
       }
 
       // Run the transaction through the formatting so that we know
@@ -1982,7 +2036,6 @@ const Transaction = memo(function Transaction({
                   isPreview ||
                   isParent ||
                   isChild ||
-                  !!transferAcct ||
                   (isTemporaryId(transaction.id) === false && reconciled)
                 }
                 style={{ width: '100%', minWidth: 0 }}

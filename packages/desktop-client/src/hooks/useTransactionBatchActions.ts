@@ -10,7 +10,10 @@ import {
   ungroupTransactions,
   updateTransaction,
 } from 'loot-core/shared/transactions';
-import { validForTransfer } from 'loot-core/shared/transfer';
+import {
+  getTransferCurrency,
+  validForTransfer,
+} from 'loot-core/shared/transfer';
 import { applyChanges, applyFindReplace } from 'loot-core/shared/util';
 import type { Diff } from 'loot-core/shared/util';
 import type {
@@ -499,12 +502,18 @@ export function useTransactionBatchActions() {
           updated: [
             {
               ...fromTrans,
+              ...(!fromTrans.original_currency && toTrans.original_currency
+                ? getTransferCurrency(toTrans)
+                : {}),
               category: null,
               payee: toPayee?.id,
               transfer_id: toTrans.id,
             },
             {
               ...toTrans,
+              ...(!toTrans.original_currency && fromTrans.original_currency
+                ? getTransferCurrency(fromTrans)
+                : {}),
               category: null,
               payee: fromPayee?.id,
               transfer_id: fromTrans.id,
